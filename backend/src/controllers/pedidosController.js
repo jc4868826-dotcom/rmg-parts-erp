@@ -4,11 +4,17 @@
  * La nota de venta es el paso obligatorio entre la cotización aprobada y todo
  * lo que viene después:
  *
- *   cotización → (OC del cliente adjunta) → NOTA DE VENTA → OC al proveedor
- *   → OC validada → autorización → venta "por facturar"
+ *   cotización → (OC del cliente: adjunto o referencia) → NOTA DE VENTA → OC al
+ *   proveedor → OC validada → autorización → venta "por facturar"
  *
  * Compuertas que impone este módulo:
- *  1. No hay nota de venta sin la OC del cliente adjunta (restrictivo).
+ *  1. La OC del cliente se REGISTRA, no bloquea (2026-11-27, JC): el adjunto
+ *     dejó de ser requisito para crear la nota de venta y para mandarla a
+ *     autorización. Si viene el archivo se guarda igual (oc_cliente_doc_id);
+ *     si no, se acepta una referencia escrita en oc_cliente_ref (N° de OC,
+ *     cliente y monto neto). Si no viene ninguna de las dos, la NV se crea y
+ *     queda marcada sin respaldo — visible en el detalle y en los avisos del
+ *     conector MCP, pero el proceso no se trunca.
  *  2. La OC al proveedor solo se emite desde la nota de venta (ver ocController).
  *  3. Si no hay respaldo de costos del proveedor adjunto, los costos se
  *     arrastran desde lista_precios y el pedido queda marcado origen_costos='lista'.
@@ -77,6 +83,9 @@ const withDetalle = (p) => {
     oc_cliente: p.oc_cliente_doc_id
       ? db.prepare('SELECT id, nombre_archivo, tipo, created_at FROM documentos_adjuntos WHERE id = ?').get(p.oc_cliente_doc_id) || null
       : null,
+    // Respaldo de la OC del cliente: 'archivo' | 'referencia' | null (2026-11-27).
+    // Ninguno de los tres bloquea el flujo; sirve para mostrarlo y advertirlo.
+    oc_cliente_respaldo: p.oc_cliente_doc_id ? 'archivo' : (p.oc_cliente_ref ? 'referencia' : null),
     respaldo_costos: adjuntos('pedido', p.id, 'respaldo_costos'),
     venta: p.venta_id ? db.prepare('SELECT id, numero_documento, estado, estado_facturacion FROM ventas WHERE id = ?').get(p.venta_id) || null : null,
     margen: {
@@ -256,10 +265,15 @@ const previewDesdeCotizacion = (req, res) => {
 }
 
 /**
- * COMPUERTA 1 — nota de venta desde la cotización.
- * Exige la OC del cliente: o bien ya hay un adjunto con categoria='oc_cliente'
- * colgado de la cotización, o viene `oc_cliente_doc_id` en el body (el id que
- * devolvió la subida del archivo). Sin eso, 400 y no se crea nada.
+ * COMPUERTA 1 (desde 2026-11-27: REGISTRO, no bloqueo) — nota de venta desde
+ * la cotización.
+ *
+ * La OC del cliente se busca igual que antes: `oc_cliente_doc_id` en el body o
+ * el último adjunto con categoria='oc_cliente' colgado de la cotización. La
+ * diferencia es qué pasa si no está: antes era 400 FALTA_OC_CLIENTE y no se
+ * creaba nada; ahora se acepta una referencia escrita (`oc_cliente_ref`) y, si
+ * tampoco viene, la NV se crea sin respaldo y el campo queda en null. El
+ * adjunto se sigue guardando cuando existe — se dejó de exigir, no de usar.
  */
 const createFromCotizacion = (req, res) => {
   try {
@@ -270,7 +284,7 @@ const createFromCotizacion = (req, res) => {
     const existing = db.prepare('SELECT id, numero FROM pedidos WHERE cotizacion_id = ?').get(cotId)
     if (existing) return res.status(400).json({ error: `La cotización ya tiene la nota de venta ${existing.numero}` })
 
-    // OC del cliente — restrictivo
+    // OC del cliente — registro opcional (ya no bloquea)
     let ocDoc = null
     if (req.body?.oc_cliente_doc_id) {
       ocDoc = db.prepare('SELECT * FROM documentos_adjuntos WHERE id = ?').get(req.body.oc_cliente_doc_id)
@@ -280,12 +294,9 @@ const createFromCotizacion = (req, res) => {
         "SELECT * FROM documentos_adjuntos WHERE entidad = 'cotizacion' AND entidad_id = ? AND categoria = 'oc_cliente' ORDER BY created_at DESC"
       ).get(cotId)
     }
-    if (!ocDoc) {
-      return res.status(400).json({
-        error: 'Falta la OC del cliente. Adjunta la orden de compra del cliente para poder crear la nota de venta.',
-        codigo: 'FALTA_OC_CLIENTE',
-      })
-    }
+    // Referencia escrita: alternativa al archivo cuando el cliente aún no manda
+    // el PDF (N° de OC, cliente y monto neto). Se guarda tal cual la escriben.
+    const ocRef = String(req.body?.oc_cliente_ref || '').trim() || null
 
     const cotItems = db.prepare('SELECT * FROM cotizacion_items WHERE cotizacion_id = ?').all(cotId)
     if (!cotItems.length) return res.status(400).json({ error: 'La cotización no tiene ítems' })
@@ -311,12 +322,12 @@ const createFromCotizacion = (req, res) => {
     const crear = db.transaction(() => {
       db.prepare(`INSERT INTO pedidos
         (id,numero,cotizacion_id,cliente_id,cliente,estado,neto,iva,total,condicion_pago,notas,
-         vendedor_id,oc_cliente_doc_id,origen_costos,direccion_entrega)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+         vendedor_id,oc_cliente_doc_id,oc_cliente_ref,origen_costos,direccion_entrega)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       ).run(id, numero, cotId, cot.cliente_id || null, nombreCliente, 'pendiente',
         neto, iva, neto + iva,
         req.body?.condicion_pago || cot.condicion_pago || 'Contado', req.body?.notas || null,
-        req.user?.id || null, ocDoc.id, origen_costos, req.body?.direccion_entrega || null)
+        req.user?.id || null, ocDoc?.id || null, ocRef, origen_costos, req.body?.direccion_entrega || null)
       if (req.body?.fecha_entrega_programada) {
         db.prepare('UPDATE pedidos SET fecha_entrega_programada = ? WHERE id = ?')
           .run(req.body.fecha_entrega_programada, id)
@@ -341,9 +352,12 @@ const createFromCotizacion = (req, res) => {
           i.descuento_pct || 0, i.subtotal, i.id != null ? String(i.id) : null, i.oc_item_id || null)
       }
 
-      // La OC del cliente queda también colgada del pedido, para verla en su detalle.
-      db.prepare("UPDATE documentos_adjuntos SET entidad = 'pedido', entidad_id = ?, categoria = 'oc_cliente' WHERE id = ?")
-        .run(id, ocDoc.id)
+      // La OC del cliente, si vino, queda también colgada del pedido para verla
+      // en su detalle. Si no vino archivo no hay nada que recolgar.
+      if (ocDoc) {
+        db.prepare("UPDATE documentos_adjuntos SET entidad = 'pedido', entidad_id = ?, categoria = 'oc_cliente' WHERE id = ?")
+          .run(id, ocDoc.id)
+      }
       db.prepare("UPDATE cotizaciones SET estado = 'aprobada', updated_at = datetime('now') WHERE id = ?").run(cotId)
     })
     crear()
@@ -448,11 +462,14 @@ const enviarAutorizacion = (req, res) => {
     if (!['pendiente', 'confirmado', 'rechazado'].includes(p.estado)) {
       return res.status(400).json({ error: `La nota de venta ya pasó la autorización (estado actual: ${p.estado})` })
     }
-    if (!p.oc_cliente_doc_id) {
-      return res.status(400).json({ error: 'Falta la OC del cliente adjunta', codigo: 'FALTA_OC_CLIENTE' })
-    }
+    // 2026-11-27 (JC): la OC del cliente dejó de bloquear este paso. Si no hay
+    // archivo ni referencia escrita, se avisa en la respuesta y sigue.
+    const sinRespaldo = !p.oc_cliente_doc_id && !p.oc_cliente_ref
     db.prepare("UPDATE pedidos SET estado = 'en_autorizacion', motivo_rechazo = NULL, updated_at = datetime('now') WHERE id = ?").run(p.id)
-    res.json(withDetalle(db.prepare('SELECT * FROM pedidos WHERE id = ?').get(p.id)))
+    const salida = withDetalle(db.prepare('SELECT * FROM pedidos WHERE id = ?').get(p.id))
+    res.json(sinRespaldo
+      ? { ...salida, advertencias: ['Sin respaldo de la OC del cliente (ni archivo ni referencia escrita).'] }
+      : salida)
   } catch (err) {
     res.status(500).json({ error: err.message })
   }

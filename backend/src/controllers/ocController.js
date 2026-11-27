@@ -1,7 +1,7 @@
 /**
  * RMG Parts — Orden de Compra: única implementación (reemplaza el flujo de OC
  * que antes vivía duplicado en comprasController.js con nombres de estado distintos).
- * Flujo: borrador → pendiente_autorizacion → autorizada/rechazada (gerente) →
+ * Flujo: borrador → pendiente_autorizacion → autorizada/rechazada (administrador) →
  *        enviada_proveedor → recibida_parcial/recibida_total →
  *        facturada → pago_autorizado (gerente) → pagada
  */
@@ -93,11 +93,15 @@ const TRANSICIONES = {
   anulada:                [],
 }
 
-// Autorizar OC y autorizar el pago son "autorizaciones" — solo el perfil gerente.
+// Autorizar/rechazar la OC al proveedor es del ADMINISTRADOR (2026-11-27, JC):
+// antes era del gerente y el flujo quedaba truncado esperando un perfil que no
+// opera el día a día. Mismo criterio que la nota de venta (ROLES_AUTORIZAN en
+// pedidosController). Autorizar el PAGO sigue siendo del gerente — es el
+// control de caja y no se mueve.
 // Anular es administrativo (no compromete pago) — gerente o administrador.
 const ROLES_REQUERIDOS = {
-  autorizada:       ['gerente'],
-  rechazada:        ['gerente'],
+  autorizada:       ['administrador'],
+  rechazada:        ['administrador'],
   pago_autorizado:  ['gerente'],
   anulada:          ['gerente', 'administrador', 'facturador'],
 }

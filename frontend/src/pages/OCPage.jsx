@@ -166,6 +166,11 @@ export default function OCPage() {
   const qc        = useQueryClient()
   const rol       = user?.rol || ''
   const esGerente = rol === 'gerente'
+  // Autorizar/rechazar la OC al proveedor es del ADMINISTRADOR (2026-11-27, JC);
+  // autorizar el PAGO y eliminar una OC ya pagada siguen siendo del gerente.
+  const esAdmin   = rol === 'administrador'
+  // Con el pago autorizado (o ya pagada), eliminar la OC es solo del gerente — el backend también lo bloquea.
+  const puedeEliminarOC = (o) => esGerente || !['pago_autorizado', 'pagada'].includes(o?.estado)
 
   const [vista, setVista]             = useState('lista')     // 'lista' | 'detalle' | 'nueva'
   const [ocId, setOcId]               = useState(null)
@@ -443,7 +448,7 @@ export default function OCPage() {
                   <td className="px-4 py-3">
                     <div className="flex gap-1.5">
                       <button onClick={e => { e.stopPropagation(); abrirDetalle(oc) }} className="text-xs px-2 py-1 rounded" style={{ background: 'rgba(56,182,255,0.1)', color: 'var(--rmg-blue)' }}>Ver →</button>
-                      <button onClick={e => { e.stopPropagation(); setOcAEliminar({ id: oc.id, numero: oc.numero }) }} className="p-1.5 rounded hover:bg-red-500/10" style={{ color: 'var(--rmg-red)' }} title="Eliminar OC"><Trash2 size={13}/></button>
+                      {puedeEliminarOC(oc) && <button onClick={e => { e.stopPropagation(); setOcAEliminar({ id: oc.id, numero: oc.numero }) }} className="p-1.5 rounded hover:bg-red-500/10" style={{ color: 'var(--rmg-red)' }} title="Eliminar OC"><Trash2 size={13}/></button>}
                     </div>
                   </td>
                 </tr>
@@ -593,7 +598,7 @@ export default function OCPage() {
               <Send size={13}/> Enviar a autorización
             </button>
           </>)}
-          {estado === 'pendiente_autorizacion' && esGerente && (<>
+          {estado === 'pendiente_autorizacion' && esAdmin && (<>
             <button onClick={() => { setAccionForm(ACCION_FORM_INIT); setAccionModal('autorizada') }}
               className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg disabled:opacity-50"
               style={{ background: 'rgba(45,201,138,0.15)', color: 'var(--rmg-teal)', border: '1px solid rgba(45,201,138,0.3)' }}>
@@ -604,9 +609,9 @@ export default function OCPage() {
               <XCircle size={13}/> Rechazar
             </button>
           </>)}
-          {estado === 'pendiente_autorizacion' && !esGerente && (
+          {estado === 'pendiente_autorizacion' && !esAdmin && (
             <span className="text-xs px-3 py-1.5 rounded-lg" style={{ background: 'rgba(244,162,60,0.1)', color: 'var(--rmg-gold)' }}>
-              En espera de autorización del gerente
+              En espera de autorización del administrador
             </span>
           )}
           {estado === 'rechazada' && (
@@ -668,8 +673,8 @@ export default function OCPage() {
               Pago autorizado — pendiente de pagar
             </span>
           )}
-          {/* Delete always visible */}
-          {oc && (
+          {/* Eliminar: visible salvo con el pago autorizado o pagada, donde solo lo ve el gerente */}
+          {oc && puedeEliminarOC(oc) && (
             <button onClick={() => setOcAEliminar({ id: oc.id, numero: oc.numero })}
               className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg"
               style={{ background: 'rgba(224,90,78,0.1)', color: 'var(--rmg-red)', border: '1px solid rgba(224,90,78,0.25)' }}>
@@ -1127,6 +1132,8 @@ export default function OCPage() {
 
             {loadingImpacto ? (
               <div className="py-6 text-center text-sm" style={{ color: 'var(--rmg-muted)' }}>Calculando impacto…</div>
+            ) : impactoData?.puede_eliminar === false ? (
+              <div className="py-4 text-sm" style={{ color: 'var(--rmg-red)' }}>{impactoData.motivo_no_eliminar}</div>
             ) : impactoData ? (
               <div className="space-y-3">
                 {impactoData.movimientos_stock?.length > 0 && (
@@ -1170,7 +1177,7 @@ export default function OCPage() {
             <div className="flex gap-3 justify-end mt-5">
               <button onClick={() => setOcAEliminar(null)} className="btn-secondary" disabled={deleteMut.isPending}>Cancelar</button>
               <button
-                disabled={loadingImpacto || deleteMut.isPending}
+                disabled={loadingImpacto || deleteMut.isPending || impactoData?.puede_eliminar === false}
                 onClick={() => deleteMut.mutate(ocAEliminar.id)}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold disabled:opacity-50"
                 style={{ background: 'rgba(224,90,78,0.15)', color: 'var(--rmg-red)', border: '1px solid rgba(224,90,78,0.3)' }}>

@@ -691,10 +691,18 @@ function PedidoDetalle({ pedidoId }) {
             style={{ background: 'rgba(45,201,138,0.1)', color: 'var(--rmg-teal)' }}>
             <Paperclip size={11}/> OC del cliente: {data.oc_cliente.nombre_archivo}
           </a>
+        ) : data.oc_cliente_ref ? (
+          /* Respaldo por referencia escrita: válido desde 2026-11-27, cuando el
+             adjunto dejó de ser requisito bloqueante. Se muestra en ámbar: la
+             NV avanza, pero el PDF sigue pendiente. */
+          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full"
+            style={{ background: 'rgba(244,162,60,0.12)', color: 'var(--rmg-gold)' }}>
+            <AlertTriangle size={11}/> OC del cliente (referencia): {data.oc_cliente_ref}
+          </span>
         ) : (
           <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full"
             style={{ background: 'rgba(224,90,78,0.1)', color: 'var(--rmg-red)' }}>
-            <AlertTriangle size={11}/> Sin OC del cliente
+            <AlertTriangle size={11}/> Sin respaldo de OC del cliente
           </span>
         )}
         <span className="px-2.5 py-1 rounded-full"

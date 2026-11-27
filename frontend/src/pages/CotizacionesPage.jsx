@@ -384,13 +384,15 @@ export default function CotizacionesPage() {
   // emite OC al proveedor. Aprobada + OC del cliente adjunta → NOTA DE VENTA.
   // Desde la nota de venta sale la OC al proveedor y, autorizada, la venta.
   const [notaVenta, setNotaVenta] = useState(null)     // cotización elegida
-  const [ocCliente, setOcCliente] = useState(null)     // archivo OC del cliente (obligatorio)
+  // OC del cliente: desde 2026-11-27 ya no es obligatoria. Se adjunta el
+  // archivo o se escribe su referencia (N° de OC, cliente y monto neto).
+  const [ocCliente, setOcCliente] = useState(null)     // archivo OC del cliente (opcional)
   const [respaldoCostos, setRespaldoCostos] = useState(null) // cotización del proveedor (opcional)
-  const [nvForm, setNvForm] = useState({ condicion_pago: '', direccion_entrega: '', fecha_entrega_programada: '', notas: '' })
+  const [nvForm, setNvForm] = useState({ condicion_pago: '', direccion_entrega: '', fecha_entrega_programada: '', notas: '', oc_cliente_ref: '' })
 
   const cerrarNotaVenta = () => {
     setNotaVenta(null); setOcCliente(null); setRespaldoCostos(null)
-    setNvForm({ condicion_pago: '', direccion_entrega: '', fecha_entrega_programada: '', notas: '' })
+    setNvForm({ condicion_pago: '', direccion_entrega: '', fecha_entrega_programada: '', notas: '', oc_cliente_ref: '' })
   }
 
   // Membrete de los documentos — se edita en Configuración → Empresa.
@@ -429,8 +431,9 @@ export default function CotizacionesPage() {
       // El respaldo de costos va primero: decide si los costos vienen del
       // proveedor o de la lista de precios al momento de crear la nota.
       if (archivoRespaldo) await subir(archivoRespaldo, 'respaldo_costos')
-      const doc = await subir(archivoOC, 'oc_cliente')
-      return api.post(`/pedidos/from-cotizacion/${cotizacionId}`, { oc_cliente_doc_id: doc.id, ...datos }).then(r => r.data)
+      // La OC del cliente se sube solo si la hay: ya no es compuerta.
+      const doc = archivoOC ? await subir(archivoOC, 'oc_cliente') : null
+      return api.post(`/pedidos/from-cotizacion/${cotizacionId}`, { oc_cliente_doc_id: doc?.id || null, ...datos }).then(r => r.data)
     },
     onSuccess: (nota) => {
       qc.invalidateQueries({ queryKey: ['cotizaciones'] })
@@ -552,7 +555,7 @@ export default function CotizacionesPage() {
                               onClick={e => { e.stopPropagation(); setNotaVenta(c) }}
                               className="text-xs px-2 py-1 rounded-lg flex items-center gap-1 font-semibold"
                               style={{ background: 'rgba(45,201,138,0.12)', color: 'var(--rmg-teal)' }}
-                              title="Crear nota de venta (requiere la OC del cliente)">
+                              title="Crear nota de venta">
                               <ShoppingCart size={11}/> Nota de venta
                             </button>
                           )}
@@ -660,22 +663,22 @@ export default function CotizacionesPage() {
               </div>
             )}
 
-            {/* Compuerta 1 — OC del cliente */}
+            {/* OC del cliente — registro, ya no compuerta (2026-11-27) */}
             <div className="flex gap-2 items-start text-xs rounded-lg px-3 py-2.5"
-              style={{ background: 'rgba(224,90,78,0.07)', border: '1px solid rgba(224,90,78,0.2)', color: 'var(--rmg-off)' }}>
-              <AlertTriangle size={14} style={{ color: 'var(--rmg-red)', flexShrink: 0, marginTop: 1 }}/>
-              <span>Sin la orden de compra del cliente no se puede crear la nota de venta. Es el respaldo de que el cliente compró, y recién con ella se puede emitir la OC al proveedor.</span>
+              style={{ background: 'rgba(244,162,60,0.08)', border: '1px solid rgba(244,162,60,0.25)', color: 'var(--rmg-off)' }}>
+              <AlertTriangle size={14} style={{ color: 'var(--rmg-gold)', flexShrink: 0, marginTop: 1 }}/>
+              <span>La orden de compra del cliente es el respaldo de que el cliente compró: adjúntala si la tienes. Si todavía no llega, deja su referencia escrita y sigue — la nota de venta queda marcada sin archivo hasta que lo subas.</span>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold mb-1 uppercase tracking-wider" style={{ color: 'var(--rmg-muted)' }}>
-                  OC del cliente · obligatoria
+                  OC del cliente · recomendada
                 </label>
                 <label className="flex items-center gap-2 text-sm rounded-lg px-3 py-2.5 cursor-pointer"
-                  style={{ border: `1px dashed ${ocCliente ? 'var(--rmg-teal)' : 'rgba(224,90,78,0.5)'}`,
+                  style={{ border: `1px dashed ${ocCliente ? 'var(--rmg-teal)' : 'rgba(244,162,60,0.45)'}`,
                            background: ocCliente ? 'rgba(45,201,138,0.06)' : 'transparent' }}>
-                  <Upload size={14} style={{ color: ocCliente ? 'var(--rmg-teal)' : 'var(--rmg-red)', flexShrink: 0 }}/>
+                  <Upload size={14} style={{ color: ocCliente ? 'var(--rmg-teal)' : 'var(--rmg-gold)', flexShrink: 0 }}/>
                   <span className="truncate" style={{ color: ocCliente ? 'var(--rmg-off)' : 'var(--rmg-muted)' }}>
                     {ocCliente ? ocCliente.name : 'Adjuntar PDF, Word, Excel o imagen'}
                   </span>
@@ -699,6 +702,18 @@ export default function CotizacionesPage() {
                 </label>
               </div>
             </div>
+
+            {/* Referencia escrita de la OC del cliente — alternativa al archivo */}
+            {!ocCliente && (
+              <div>
+                <label className="block text-xs font-semibold mb-1 uppercase tracking-wider" style={{ color: 'var(--rmg-muted)' }}>
+                  Referencia de la OC del cliente · si aún no tienes el archivo
+                </label>
+                <input className="rmg-input" placeholder="N° de OC · cliente · monto neto"
+                  value={nvForm.oc_cliente_ref}
+                  onChange={e => setNvForm(f => ({ ...f, oc_cliente_ref: e.target.value }))} />
+              </div>
+            )}
 
             {/* Datos de la nota de venta */}
             <div className="grid grid-cols-3 gap-3">
@@ -788,7 +803,7 @@ export default function CotizacionesPage() {
             <div className="flex gap-3 justify-end pt-1">
               <button type="button" onClick={cerrarNotaVenta} className="btn-secondary">Cancelar</button>
               <button type="button"
-                disabled={!ocCliente || crearNotaVentaMut.isPending || Boolean(preview?.ya_existe)}
+                disabled={crearNotaVentaMut.isPending || Boolean(preview?.ya_existe)}
                 onClick={() => crearNotaVentaMut.mutate({
                   cotizacionId: notaVenta.id, archivoOC: ocCliente, archivoRespaldo: respaldoCostos, datos: nvForm,
                 })}

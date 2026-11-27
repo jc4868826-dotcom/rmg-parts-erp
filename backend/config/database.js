@@ -3105,7 +3105,7 @@ function runMigrations() {
         }
       }
       addCols('pedidos', [
-        ['oc_cliente_doc_id', 'TEXT'],   // adjunto obligatorio: OC del cliente
+        ['oc_cliente_doc_id', 'TEXT'],   // OC del cliente adjunta (desde 2026-11-27 ya no es obligatoria: ver oc_cliente_ref_v1)
         ['origen_costos', 'TEXT'],       // 'respaldo' (cotización del proveedor) | 'lista'
         ['validado_por', 'TEXT'], ['validado_at', 'TEXT'],
         ['autorizado_por', 'TEXT'], ['autorizado_at', 'TEXT'],
@@ -3554,6 +3554,66 @@ Saludos,`
       db.prepare("INSERT INTO _migrations (id) VALUES ('prospeccion_bot_v2')").run()
       console.log('✅ Migración prospeccion_bot_v2 — bandeja de conversaciones')
     } catch (e) { console.error('❌ prospeccion_bot_v2:', e.message) }
+  }
+
+  // Migración: cxc_recordatorios_v1 (2026-10-26) — registro de correos de cobranza enviados.
+  const mRec = db.prepare("SELECT id FROM _migrations WHERE id = ?").get('cxc_recordatorios_v1')
+  if (!mRec) {
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS cxc_recordatorios (
+          id TEXT PRIMARY KEY, venta_id TEXT NOT NULL, numero TEXT, enviado_a TEXT, usuario TEXT, asunto TEXT,
+          enviado_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_cxc_rec_venta ON cxc_recordatorios(venta_id);`)
+      db.prepare("INSERT INTO _migrations (id) VALUES ('cxc_recordatorios_v1')").run()
+      console.log('✅ Migración cxc_recordatorios_v1')
+    } catch (e) { console.error('❌ cxc_recordatorios_v1:', e.message) }
+  }
+
+  // Migración: cxp_pago_autorizado_v1 (2026-10-26, pedido de JC) — la CxP pasa a "pago_autorizado"
+  // cuando el gerente autoriza el pago de la OC. El CHECK original solo admitía
+  // pendiente/pagada/vencida, así que se reconstruye la tabla con el estado nuevo (mismas columnas).
+  const mCxp = db.prepare("SELECT id FROM _migrations WHERE id = ?").get('cxp_pago_autorizado_v1')
+  if (!mCxp) {
+    try {
+      const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'facturas_cxp'").get()?.sql || ''
+      if (sql && !sql.includes("'pago_autorizado'")) {
+        const nuevo = sql.replace(/CREATE TABLE (IF NOT EXISTS )?"?facturas_cxp"?/i, 'CREATE TABLE facturas_cxp_nueva')
+          .replace(/CHECK\s*\(\s*estado\s+IN\s*\(([^)]*)\)\s*\)/i, (m, lista) => `CHECK(estado IN (${lista}, 'pago_autorizado'))`)
+        if (!nuevo.includes("'pago_autorizado'")) throw new Error('no se encontró el CHECK de estado en facturas_cxp')
+        const cols = db.prepare('PRAGMA table_info(facturas_cxp)').all().map(c => c.name).join(', ')
+        db.pragma('foreign_keys = OFF')
+        db.exec('DROP TABLE IF EXISTS facturas_cxp_nueva')
+        db.exec(nuevo)
+        db.exec(`INSERT INTO facturas_cxp_nueva (${cols}) SELECT ${cols} FROM facturas_cxp`)
+        db.exec('DROP TABLE facturas_cxp')
+        db.exec('ALTER TABLE facturas_cxp_nueva RENAME TO facturas_cxp')
+        db.pragma('foreign_keys = ON')
+      }
+      const r = db.prepare(`UPDATE facturas_cxp SET estado = 'pago_autorizado'
+          WHERE estado IN ('pendiente','vencida') AND oc_id IN (SELECT id FROM ordenes_compra WHERE estado = 'pago_autorizado')`).run()
+      db.prepare("INSERT INTO _migrations (id) VALUES ('cxp_pago_autorizado_v1')").run()
+      console.log(`✅ Migración cxp_pago_autorizado_v1 — estado pago_autorizado en CxP (${r?.changes ?? 0} CxP actualizadas)`)
+    } catch (e) {
+      try { db.pragma('foreign_keys = ON') } catch (_) {}
+      console.error('❌ cxp_pago_autorizado_v1:', e.message)
+    }
+  }
+
+  // Migración: oc_cliente_ref_v1 (2026-11-27, pedido de JC) — el respaldo de la
+  // OC del cliente en la nota de venta dejó de ser requisito bloqueante. Ahora
+  // se acepta el archivo adjunto (oc_cliente_doc_id, como siempre) o una
+  // referencia escrita: N° de OC, cliente y monto neto. Esta columna guarda esa
+  // referencia; las notas de venta ya creadas quedan en NULL, que es justo lo
+  // que corresponde (tienen el archivo o nacieron bajo la regla anterior).
+  const mOcRef = db.prepare("SELECT id FROM _migrations WHERE id = ?").get('oc_cliente_ref_v1')
+  if (!mOcRef) {
+    try {
+      const cols = db.prepare('PRAGMA table_info(pedidos)').all().map(c => c.name)
+      if (!cols.includes('oc_cliente_ref')) db.exec('ALTER TABLE pedidos ADD COLUMN oc_cliente_ref TEXT')
+      db.prepare("INSERT INTO _migrations (id) VALUES ('oc_cliente_ref_v1')").run()
+      console.log('✅ Migración oc_cliente_ref_v1 — referencia escrita de la OC del cliente en la nota de venta')
+    } catch (e) { console.error('❌ oc_cliente_ref_v1:', e.message) }
   }
 
 }
